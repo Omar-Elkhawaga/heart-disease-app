@@ -18,110 +18,222 @@ from sklearn.ensemble import (
     AdaBoostClassifier,
 )
 from xgboost import XGBClassifier
-from sklearn.metrics import classification_report, accuracy_score
+from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
 
 st.set_page_config(
-    page_title="Heart Disease | Medical Classification Project",
+    page_title="CardioScope | Heart Disease Analytics",
     page_icon="🫀",
     layout="wide",
 )
+
+# palette taken from the reference dashboard
+CRIMSON = "#C0132E"
+CRIMSON_DARK = "#8E0A1F"
+ORANGE = "#E8742C"
+PINK = "#D4838F"
+CARD = "#EBEBEB"
+INK = "#1E1E1E"
 
 # ------------------------------------------------------------------ styling
 st.markdown(
     """
 <style>
-.block-container {padding-top: 1.2rem; padding-left:2rem; padding-right:2rem; max-width: 100%;}
+/* ---------- page background (soft light-grey gradient) ---------- */
+.stApp {background: linear-gradient(135deg,#FCFCFC 0%,#E4E4E4 55%,#D2D2D2 100%) !important;}
+[data-testid="stAppViewContainer"], [data-testid="stMain"] {background: transparent !important;}
+.block-container {padding-top: 1.2rem; padding-left:7.5rem; padding-right:2rem; max-width: 100%;}
 header[data-testid="stHeader"] {background: transparent;}
-.hero {
-    display:flex; align-items:center; gap:22px;
-    background: linear-gradient(120deg,#0F5C66 0%,#1B7F8C 100%);
-    color:#F2FAFB; padding:20px 28px; border-radius:18px;
-    box-shadow:0 4px 14px rgba(15,60,70,.25); margin-bottom:18px;
-}
-.hero h1 {margin:0; font-size:2rem; color:#F2FAFB; letter-spacing:.3px;}
-.hero p {margin:4px 0 0 0; font-size:1rem; opacity:.92;}
-.hero .tag {display:inline-block; margin-top:8px; padding:3px 12px;
-    background:rgba(255,255,255,.16); border-radius:20px; font-size:.85rem;}
-.sec-title {font-size:1.5rem; font-weight:700; color:#0F4C57; margin:4px 0 12px 0;
-    border-left:6px solid #C62828; padding-left:12px;}
+
+/* ---------- header ---------- */
+.hero {display:flex; align-items:center; gap:26px; padding:2px 8px 6px 8px; margin-bottom:12px;}
+.hero svg {flex:none; filter: drop-shadow(0 12px 14px rgba(120,10,30,.35));}
+.hero h1 {margin:0; padding:0; font-size:2.5rem; font-weight:800; color:#1E1E1E; letter-spacing:.3px;}
+.hero p {margin:4px 0 0 0; font-size:1.1rem; color:#555;}
+.hero .tag {display:inline-block; margin-top:10px; padding:4px 16px;
+    background:#C0132E; color:#fff; border-radius:20px; font-size:.85rem; font-weight:600;}
+.sec-title {font-size:1.5rem; font-weight:800; color:#1E1E1E; margin:4px 0 12px 0;
+    border-left:6px solid #C0132E; padding-left:12px;}
+
+/* ---------- default chart card (used by the Comparison page: unchanged) ---------- */
 div[data-testid="stPlotlyChart"] {
     background:#F7FBFC; border-radius:14px; padding:0; overflow:hidden;
     box-shadow:0 2px 8px rgba(15,60,70,.12);
 }
-section[data-testid="stSidebar"] .stButton > button {
-    width:100%; border-radius:14px; padding:1.1rem 1rem; font-size:1.05rem; font-weight:600; margin-bottom:.7rem;
-    text-align:left; border:1px solid #9CC3CA;
+/* ---------- EDA page: rounded light-grey cards like the reference ---------- */
+.st-key-eda div[data-testid="stPlotlyChart"],
+.st-key-models div[data-testid="stPlotlyChart"] {
+    background:#EBEBEB; border-radius:30px; padding:8px 12px;
+    box-shadow:0 3px 12px rgba(0,0,0,.08);
 }
-.side-brand {text-align:center; padding:6px 0 0 0; margin-bottom:56px;}
-.side-brand svg {filter: drop-shadow(0 4px 8px rgba(15,60,70,.35));}
-.side-title {color:#0F4C57; font-weight:800; font-size:1.35rem; margin-top:10px;}
-.side-sub {color:#2F6F79; font-size:.9rem; letter-spacing:1.5px; text-transform:uppercase;}
-.st-key-nav0 button {background:linear-gradient(135deg,#1976D2,#0D47A1); color:#fff; border:none;}
-.st-key-nav1 button {background:linear-gradient(135deg,#00A896,#00695C); color:#fff; border:none;}
-.st-key-nav2 button {background:linear-gradient(135deg,#F9A825,#E65100); color:#fff; border:none;}
-.st-key-nav3 button {background:linear-gradient(135deg,#E53935,#8E0000); color:#fff; border:none;}
-section[data-testid="stSidebar"] .stButton > button p {color:#fff; font-size:1.05rem;}
-section[data-testid="stSidebar"] .stButton > button {opacity:.78; transition:all .15s;}
-section[data-testid="stSidebar"] .stButton > button:hover {opacity:1; transform:translateY(-2px);}
-section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
-    opacity:1; box-shadow:0 0 0 3px #F2FAFB, 0 6px 14px rgba(0,0,0,.3);}
-div[data-testid="stCode"] pre, div[data-testid="stCode"] code {font-size:1.25rem !important; line-height:1.6;}
-table.big {width:100%; border-collapse:collapse; font-size:1.25rem; background:#F7FBFC;
-    border-radius:12px; overflow:hidden; box-shadow:0 2px 8px rgba(15,60,70,.12);}
-table.big th {background:#0F5C66; color:#fff; padding:14px 16px; text-align:center;}
-table.big td {padding:14px 16px; text-align:center; border-bottom:1px solid #D5E6E9;}
+
+/* ---------- side rail: crimson bar fixed at the left edge, exactly vertically centred ---------- */
+section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {display:none !important;}
+.st-key-rail {
+    position:fixed !important; left:0; top:50%; transform:translateY(-50%); z-index:1000;
+    width:86px; padding:30px 10px; gap:16px !important; align-items:center;
+    background:linear-gradient(180deg,#C8102E 0%,#98091F 100%);
+    border-radius:0 44px 44px 0; box-shadow:6px 8px 24px rgba(120,10,30,.35);
+}
+.st-key-rail .stButton {display:flex; justify-content:center; width:66px;}
+.st-key-rail button {
+    width:66px; height:66px; min-height:66px; padding:0; margin:0 auto;
+    border-radius:22px; border:none; background:transparent !important; box-shadow:none;
+    display:flex; align-items:center; justify-content:center; opacity:.85; transition:all .15s;
+}
+/* every icon is forced to pure white (filter also whitens emoji / glyphs that ignore "color") */
+.st-key-rail button *, .st-key-rail button p {
+    color:#fff !important; font-size:2.2rem !important; line-height:1 !important; margin:0;
+}
+.st-key-rail button [data-testid="stMarkdownContainer"] {filter:brightness(0) invert(1);}
+.st-key-rail button:hover {
+    background:rgba(255,255,255,.2) !important; transform:translateY(-2px); opacity:1;}
+.st-key-rail button[kind="primary"],
+.st-key-rail button[data-testid="stBaseButton-primary"] {
+    background:rgba(255,255,255,.28) !important; opacity:1;
+    box-shadow:inset 0 0 0 2px rgba(255,255,255,.9);}
+
+[data-testid="stTooltipContent"], [data-testid="stTooltipContent"] * {
+    background:#fff !important; color:#1E1E1E !important;}
+[data-testid="stAppDeployButton"], .stAppDeployButton {display:none !important;}
+
+/* ---------- readable text on every page (works in dark or light browser theme) ---------- */
+[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li,
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p,
+.stApp label, .stApp label p, [data-testid="stExpander"] summary,
+[data-testid="stExpander"] summary * {color:#1E1E1E !important;}
+.hero p {color:#555 !important;}
+.result-card p, .result-card h2 {color:#fff !important;}
+[data-testid="stExpander"] details {background:#F2F2F2; border:1px solid #D5D5D5; border-radius:14px;}
+div[data-testid="stCode"], div[data-testid="stCode"] pre {background:#F2F2F2 !important; border-radius:12px;}
+div[data-testid="stCode"] pre, div[data-testid="stCode"] code, div[data-testid="stCode"] span {
+    color:#1E1E1E !important; font-size:1.25rem !important; line-height:1.6;}
+/* inputs (Risk Checker) */
+div[data-baseweb="input"], div[data-baseweb="base-input"], div[data-baseweb="select"] > div {
+    background:#fff !important; border-color:#CFCFCF !important;}
+div[data-baseweb="input"] input, div[data-baseweb="select"] *, [data-testid="stNumberInputContainer"] button {
+    color:#1E1E1E !important; -webkit-text-fill-color:#1E1E1E;}
+[data-testid="stNumberInputContainer"] button {background:#EEE !important;}
+div[data-baseweb="popover"] ul, div[data-baseweb="menu"] {background:#fff !important;}
+div[data-baseweb="popover"] li, div[data-baseweb="popover"] li * {color:#1E1E1E !important;}
+[data-testid="stMain"] button[kind="primary"], [data-testid="stMain"] button[data-testid="stBaseButton-primary"] {
+    background:#C0132E !important; border:none; color:#fff !important;}
+[data-testid="stMain"] button[kind="primary"] *, [data-testid="stMain"] button[data-testid="stBaseButton-primary"] * {
+    color:#fff !important;}
+
+/* ---------- tables / cards ---------- */
+table.big {width:100%; border-collapse:collapse; font-size:1.25rem; background:#F2F2F2;
+    border-radius:12px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,.10);}
+table.big th {background:#B5122E; color:#fff; padding:14px 16px; text-align:center;}
+table.big td {padding:14px 16px; text-align:center; border-bottom:1px solid #DDDDDD; color:#1E1E1E;}
 table.big tr.best td {background:#BFE6C8; font-weight:800;}
-.sub-big {font-size:1.7rem; font-weight:700; color:#0F4C57; margin:18px 0 8px 0;}
+.sub-big {font-size:1.7rem; font-weight:700; color:#1E1E1E; margin:18px 0 8px 0;}
 .result-card {border-radius:16px; padding:22px 26px; color:white; margin-top:10px;
     box-shadow:0 4px 14px rgba(0,0,0,.18);}
 .result-card h2 {margin:0 0 6px 0; color:white;}
 .result-card p {margin:0; font-size:1.05rem;}
 .note {font-size:.85rem; opacity:.8;}
+.mcard, .cmcard {background:#EBEBEB; border-radius:30px; padding:22px 30px; box-shadow:0 3px 12px rgba(0,0,0,.08);}
+.mrow {display:flex; align-items:center; gap:18px; margin:16px 0;}
+.mname {width:120px; font-size:1.25rem; font-weight:700; color:#1E1E1E;}
+.mtrack {flex:1; height:22px; background:#D3D3D3; border-radius:12px; overflow:hidden;}
+.mfill {height:100%; background:linear-gradient(90deg,#E8742C,#C0132E); border-radius:12px;}
+.mval {width:84px; text-align:right; font-size:1.35rem; font-weight:800; color:#C0132E;}
+.cmcard h4 {margin:0 0 6px 0; font-size:1.25rem; color:#1E1E1E;}
+.cmcard .intro {margin:0 0 14px 0; font-size:1rem; color:#444;}
+.cmi {display:flex; gap:12px; align-items:flex-start; margin:10px 0; font-size:1.02rem; color:#1E1E1E;}
+.cmi .dot {flex:none; width:14px; height:14px; border-radius:50%; margin-top:5px;}
 </style>
 """,
     unsafe_allow_html=True,
 )
 
-HEART_SVG = """
-<svg width="78" height="78" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-  <path d="M32 56 C10 40 4 27 4 19 C4 11 10 6 17 6 C23 6 28 9 32 15
-           C36 9 41 6 47 6 C54 6 60 11 60 19 C60 27 54 40 32 56 Z"
-        fill="#E53935" stroke="#FFFFFF" stroke-width="2"/>
-  <polyline points="6,32 20,32 25,22 31,42 37,27 41,32 58,32"
-            fill="none" stroke="#FFFFFF" stroke-width="3"
-            stroke-linecap="round" stroke-linejoin="round"/>
+# Anatomical-style heart illustration (inline SVG, no external files needed)
+HEART_SVG = " ".join("""
+<svg width="150" height="176" viewBox="0 0 220 262" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<radialGradient id="hbody" cx="35%" cy="30%" r="85%">
+<stop offset="0" stop-color="#F0654B"/><stop offset=".45" stop-color="#D2283A"/>
+<stop offset="1" stop-color="#7A0A1E"/>
+</radialGradient>
+<linearGradient id="hves" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#E4503F"/><stop offset="1" stop-color="#A50F27"/>
+</linearGradient>
+</defs>
+<ellipse cx="108" cy="252" rx="58" ry="6" fill="rgba(0,0,0,.18)"/>
+<g fill="none" stroke-linecap="round">
+<path d="M125 90 C125 42 120 18 92 18 C78 18 70 28 70 48" stroke="#7A0A1E" stroke-width="30"/>
+<path d="M125 90 C125 42 120 18 92 18 C78 18 70 28 70 48" stroke="url(#hves)" stroke-width="26"/>
+<path d="M120 80 C120 44 116 26 94 24" stroke="#fff" stroke-opacity=".28" stroke-width="6"/>
+<path d="M96 84 C90 58 76 48 56 42" stroke="#7A0A1E" stroke-width="24"/>
+<path d="M96 84 C90 58 76 48 56 42" stroke="#D9433A" stroke-width="20"/>
+<path d="M62 74 C56 50 46 32 40 12" stroke="#7A0A1E" stroke-width="20"/>
+<path d="M62 74 C56 50 46 32 40 12" stroke="#C9303A" stroke-width="16"/>
+<path d="M165 66 C176 42 190 32 206 28" stroke="#7A0A1E" stroke-width="18"/>
+<path d="M165 66 C176 42 190 32 206 28" stroke="#C9303A" stroke-width="14"/>
+</g>
+<path d="M105 236 C60 206 22 160 28 112 C32 80 52 62 80 62 C95 62 105 70 112 80
+C122 66 140 56 160 60 C192 68 202 100 192 135 C180 178 145 208 105 236 Z"
+fill="url(#hbody)" stroke="#6A0818" stroke-width="2"/>
+<g fill="none" stroke="#7A0A1E" stroke-opacity=".35" stroke-width="1.4" stroke-linecap="round">
+<path d="M40 120 C60 150 80 180 100 215"/><path d="M60 82 C48 105 44 130 52 150"/>
+<path d="M150 80 C175 100 182 130 170 160"/><path d="M130 100 C150 130 150 165 128 200"/>
+</g>
+<g fill="none" stroke="#2B4A9E" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.6">
+<path d="M80 64 C90 74 100 78 112 84"/>
+<path d="M112 84 C110 122 118 164 105 230"/>
+<path d="M112 106 C135 108 160 106 186 122"/>
+<path d="M111 140 C132 146 150 152 168 170"/>
+<path d="M112 100 C95 108 70 110 44 100"/>
+<path d="M108 136 C88 142 65 142 40 132"/>
+<path d="M114 170 C128 176 140 186 150 198"/>
+</g>
+<g fill="none" stroke="#2B4A9E" stroke-opacity=".8" stroke-linecap="round" stroke-width="2">
+<path d="M150 108 C158 96 166 92 176 94"/><path d="M92 112 C86 124 80 128 70 128"/>
+<path d="M140 150 C146 140 154 138 162 140"/>
+</g>
+<ellipse cx="72" cy="108" rx="14" ry="34" transform="rotate(-18 72 108)" fill="#fff" fill-opacity=".2"/>
+<ellipse cx="150" cy="86" rx="9" ry="16" transform="rotate(30 150 86)" fill="#fff" fill-opacity=".14"/>
 </svg>
-"""
-
-SIDE_HEART = """
-<svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="hg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FF6B6B"/><stop offset="1" stop-color="#B71C1C"/>
-    </linearGradient>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#14808C"/><stop offset="1" stop-color="#0B4F59"/>
-    </linearGradient>
-  </defs>
-  <circle cx="60" cy="60" r="56" fill="url(#bg)" stroke="#F2FAFB" stroke-width="3"/>
-  <circle cx="60" cy="60" r="47" fill="none" stroke="#F2FAFB" stroke-opacity=".35" stroke-width="1.5"/>
-  <path d="M60 94 C30 72 22 55 22 44 C22 33 30 26 40 26 C48 26 55 30 60 38
-           C65 30 72 26 80 26 C90 26 98 33 98 44 C98 55 90 72 60 94 Z"
-        fill="url(#hg)" stroke="#FFFFFF" stroke-width="2.5"/>
-  <path d="M34 36 C37 31 42 29 46 30" fill="none" stroke="#FFFFFF" stroke-opacity=".6"
-        stroke-width="3" stroke-linecap="round"/>
-  <polyline points="26,58 44,58 51,44 60,74 68,52 73,58 94,58" fill="none" stroke="#FFFFFF"
-        stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
-"""
+""".split())
 
 
-def plot(fig, **kw):
+def plot(fig, eda=False, light=False, **kw):
     """Make every chart fill its card and stay readable."""
     fig.update_layout(font=dict(size=17), margin=dict(l=60, r=40, t=80, b=60))
     fig.update_traces(number_font_size=84, selector=dict(type="indicator"))
     fig.update_layout(title_font_size=24)
+    if eda:
+        eda_style(fig)
+    if light:
+        light_style(fig)
     st.plotly_chart(fig, **kw)
+
+
+def light_style(fig):
+    """Comparison page: plotly's normal light look with black text (never dark)."""
+    fig.update_layout(
+        template="plotly", paper_bgcolor="#FFFFFF", plot_bgcolor="#E5ECF6",
+        font=dict(size=17, color="#000000"), title_font=dict(size=24, color="#000000"),
+        legend=dict(font=dict(color="#000000"), title_font=dict(color="#000000")),
+    )
+    fig.update_xaxes(color="#000000", gridcolor="#FFFFFF", linecolor="#000000")
+    fig.update_yaxes(color="#000000", gridcolor="#FFFFFF", linecolor="#000000")
+    fig.update_coloraxes(colorbar=dict(tickfont=dict(color="#000000")))
+
+
+def eda_style(fig):
+    """Dashboard look for the EDA page: transparent chart on a grey card, crimson/orange palette."""
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(size=16, color="#3A3A3A"),
+        title_font=dict(size=21, color=INK), title_x=0.03, title_xanchor="left",
+    )
+    t = fig.layout.title.text
+    if t:
+        fig.update_layout(title_text=f"<b>{t}</b>")
+    fig.update_traces(number_font_size=70, selector=dict(type="indicator"))
+    fig.update_xaxes(showgrid=False, zeroline=False, linecolor="#BDBDBD")
+    fig.update_yaxes(gridcolor="#D3D3D3", zeroline=False, linecolor="#BDBDBD")
 
 
 # --------------------------------------------------------------------- data
@@ -197,14 +309,16 @@ def train_models(df):
         )
     lg = LogisticRegression()
     lg.fit(xtr, y_train)
-    best_report = classification_report(y_test, lg.predict(xte))
-    return pd.DataFrame(rows), reports, best_report, lg, preprocessor, list(x.columns)
+    lg_pred = lg.predict(xte)
+    best_report = classification_report(y_test, lg_pred)
+    cm = confusion_matrix(y_test, lg_pred)
+    return pd.DataFrame(rows), reports, best_report, lg, preprocessor, list(x.columns), cm
 
 
 # ---------------------------------------------------------------- page: EDA
 def page_eda(df):
     st.markdown('<div class="sec-title">EDA Dashboard</div>', unsafe_allow_html=True)
-    PC = dict(width="stretch", theme=None)
+    PC = dict(width="stretch", theme=None, eda=True)
 
     # ---- row 1: 4 KPIs
     hd_pct = df["HeartDisease"].mean() * 100
@@ -214,81 +328,96 @@ def page_eda(df):
     gp["Sex"] = gp["Sex"].map({"M": "Male", "F": "Female"})
     gp.columns = ["Gender", "Percent"]
 
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        fig = go.Figure(go.Indicator(
-            mode="number", value=hd_pct,
-            title={"text": "People with heart disease"},
-            number={"suffix": "%", "valueformat": ".1f", "font": {"color": "red"}}))
-        fig.update_layout(height=340)
-        plot(fig, **PC)
-    with c2:
-        fig = go.Figure(go.Indicator(
-            mode="number", value=avg_chol,
-            title={"text": "Average cholesterol"}, number={"valueformat": ".1f"}))
-        fig.update_layout(height=340)
-        plot(fig, **PC)
-    with c3:
-        fig = go.Figure(go.Indicator(
-            mode="number", value=avg_hr,
-            title={"text": "Average max heart rate"}, number={"valueformat": ".1f"}))
-        fig.update_layout(height=340)
-        plot(fig, **PC)
-    with c4:
-        fig = px.pie(gp, names="Gender", values="Percent", hole=0.4,
-                     title="Gender percentage in the data")
-        fig.update_layout(height=340)
-        plot(fig, **PC)
+    def kpi_title(text):
+        return {"text": text, "font": {"size": 20, "color": "#555555"}}
 
-    # ---- row 2: Q5, Q6, Q7
-    age_groups = pd.cut(df["Age"], bins=[0, 35, 45, 55, 65, 100],
-                        labels=["Up to 35", "36-45", "46-55", "56-65", "Over 65"])
-    arp = (df.groupby(age_groups, observed=True)["HeartDisease"].mean() * 100).reset_index()
-    arp.columns = ["Age Range", "Heart Disease %"]
+    with st.container(key="eda"):
+        c1, c2, c3, c4 = st.columns(4)
+        with c1:
+            fig = go.Figure(go.Indicator(
+                mode="number", value=hd_pct,
+                title=kpi_title("People with heart disease"),
+                number={"suffix": "%", "valueformat": ".1f", "font": {"color": CRIMSON}}))
+            fig.update_layout(height=300)
+            plot(fig, **PC)
+        with c2:
+            fig = go.Figure(go.Indicator(
+                mode="number", value=avg_chol,
+                title=kpi_title("Average cholesterol"),
+                number={"valueformat": ".1f", "font": {"color": INK}}))
+            fig.update_layout(height=300)
+            plot(fig, **PC)
+        with c3:
+            fig = go.Figure(go.Indicator(
+                mode="number", value=avg_hr,
+                title=kpi_title("Average max heart rate"),
+                number={"valueformat": ".1f", "font": {"color": INK}}))
+            fig.update_layout(height=300)
+            plot(fig, **PC)
+        with c4:
+            fig = px.pie(gp, names="Gender", values="Percent", hole=0.4,
+                         color_discrete_sequence=[CRIMSON, ORANGE],
+                         title="Gender percentage in the data")
+            fig.update_traces(marker_line_color=CARD, marker_line_width=3)
+            fig.update_layout(height=300)
+            plot(fig, **PC)
 
-    gr = (df.groupby("Sex")["HeartDisease"].mean() * 100).reset_index()
-    gr["Sex"] = gr["Sex"].map({"M": "Male", "F": "Female"})
-    gr.columns = ["Gender", "Heart Disease %"]
+        # ---- row 2: Q5, Q6, Q7
+        age_groups = pd.cut(df["Age"], bins=[0, 35, 45, 55, 65, 100],
+                            labels=["Up to 35", "36-45", "46-55", "56-65", "Over 65"])
+        arp = (df.groupby(age_groups, observed=True)["HeartDisease"].mean() * 100).reset_index()
+        arp.columns = ["Age Range", "Heart Disease %"]
 
-    fbs = (df.groupby("FastingBS")["HeartDisease"].mean() * 100).reset_index()
-    fbs["FastingBS"] = fbs["FastingBS"].map({0: "Normal", 1: "High"})
-    fbs.columns = ["Fasting Blood Sugar", "Heart Disease %"]
+        gr = (df.groupby("Sex")["HeartDisease"].mean() * 100).reset_index()
+        gr["Sex"] = gr["Sex"].map({"M": "Male", "F": "Female"})
+        gr.columns = ["Gender", "Heart Disease %"]
 
-    cpr = (df.groupby("ChestPainType")["HeartDisease"].mean() * 100
-           ).sort_values(ascending=False).reset_index()
-    cpr.columns = ["Chest Pain Type", "Heart Disease %"]
+        fbs = (df.groupby("FastingBS")["HeartDisease"].mean() * 100).reset_index()
+        fbs["FastingBS"] = fbs["FastingBS"].map({0: "Normal", 1: "High"})
+        fbs.columns = ["Fasting Blood Sugar", "Heart Disease %"]
 
-    figs = [
-        (px.line(arp, x="Age Range", y="Heart Disease %", markers=True,
-                 text="Heart Disease %", title="Heart disease rate (%) by age range")
-         .update_traces(line_color="red", texttemplate="%{text:.1f}%",
-                        textposition="top center")),
-        px.bar(gr, x="Heart Disease %", y="Gender", orientation="h",
-               color_discrete_sequence=["red"], text_auto=".1f",
-               title="Heart disease rate (%) by gender"),
-        px.bar(fbs, x="Fasting Blood Sugar", y="Heart Disease %",
-               color_discrete_sequence=["red"], text_auto=".1f",
-               title="Heart disease rate (%) by fasting blood sugar"),
-        px.density_heatmap(df, x="Age", y="MaxHR", nbinsx=15, nbinsy=15,
-                           color_continuous_scale="Blues", title="Age vs max heart rate"),
-        px.scatter(df, x="Age", y="Cholesterol", marginal_x="histogram",
-                   marginal_y="box", title="Age vs cholesterol"),
-        px.bar(cpr, x="Chest Pain Type", y="Heart Disease %",
-               color="Heart Disease %", color_continuous_scale="reds",
-               text_auto=".1f", title="Heart disease rate (%) by chest pain type"),
-    ]
-    for i in range(0, len(figs), 2):
-        c1, c2 = st.columns(2)
-        for col, fig in zip((c1, c2), figs[i:i + 2]):
-            with col:
-                fig.update_layout(height=620)
-                plot(fig, **PC)
+        cpr = (df.groupby("ChestPainType")["HeartDisease"].mean() * 100
+               ).sort_values(ascending=False).reset_index()
+        cpr.columns = ["Chest Pain Type", "Heart Disease %"]
+
+        figs = [
+            (px.line(arp, x="Age Range", y="Heart Disease %", markers=True,
+                     text="Heart Disease %", line_shape="spline",
+                     title="Heart disease rate (%) by age range")
+             .update_traces(line_color=CRIMSON, marker=dict(size=12, color=CRIMSON),
+                            fill="tozeroy", fillcolor="rgba(212,131,143,.75)",
+                            texttemplate="%{text:.1f}%", textposition="top center",
+                            cliponaxis=False)
+             .update_yaxes(rangemode="tozero")),
+            px.bar(gr, x="Heart Disease %", y="Gender", orientation="h",
+                   color_discrete_sequence=[CRIMSON], text_auto=".1f",
+                   title="Heart disease rate (%) by gender"),
+            px.bar(fbs, x="Fasting Blood Sugar", y="Heart Disease %",
+                   color_discrete_sequence=[CRIMSON], text_auto=".1f",
+                   title="Heart disease rate (%) by fasting blood sugar"),
+            px.density_heatmap(df, x="Age", y="MaxHR", nbinsx=15, nbinsy=15,
+                               color_continuous_scale=[[0, "#F4E1E3"], [0.5, ORANGE], [1, CRIMSON_DARK]],
+                               title="Age vs max heart rate"),
+            px.scatter(df, x="Age", y="Cholesterol", marginal_x="histogram",
+                       marginal_y="box", color_discrete_sequence=[ORANGE], opacity=0.8,
+                       title="Age vs cholesterol"),
+            px.bar(cpr, x="Chest Pain Type", y="Heart Disease %",
+                   color="Heart Disease %",
+                   color_continuous_scale=[[0, "#F2A65A"], [1, "#B5122E"]],
+                   text_auto=".1f", title="Heart disease rate (%) by chest pain type"),
+        ]
+        for i in range(0, len(figs), 2):
+            c1, c2 = st.columns(2)
+            for col, fig in zip((c1, c2), figs[i:i + 2]):
+                with col:
+                    fig.update_layout(height=620)
+                    plot(fig, **PC)
 
 
 # ------------------------------------------------------- page: comparison
 def page_comparison(df):
     st.markdown('<div class="sec-title">Heart Disease Comparison</div>', unsafe_allow_html=True)
-    PC = dict(width="stretch", theme=None)
+    PC = dict(width="stretch", theme=None, light=True)
     status = {0: "Healthy", 1: "Heart Disease"}
     colors = {"Healthy": "green", "Heart Disease": "red"}
     d = df.assign(Status=df["HeartDisease"].map(status))
@@ -344,7 +473,7 @@ def page_comparison(df):
 # ------------------------------------------------------------- page: models
 def page_models(df):
     st.markdown('<div class="sec-title">Model Results</div>', unsafe_allow_html=True)
-    res, reports, best_report, *_ = train_models(df)
+    res, reports, _best_report, _lg, _pre, _cols, cm = train_models(df)
 
     st.markdown('<div class="sub-big">Models comparison (test set)</div>', unsafe_allow_html=True)
     st.caption("Precision / Recall / F1 are the weighted averages from each model's classification report.")
@@ -365,8 +494,43 @@ def page_models(df):
 
     st.markdown("---")
     st.markdown('<div class="sub-big">🏆 Best model: Logistic Regression</div>', unsafe_allow_html=True)
-    st.markdown("**Model performance for the test set:**")
-    st.code(best_report)
+    best = res[res["Model"] == "Logistic Regression"].iloc[0]
+    rows = "".join(
+        f'<div class="mrow"><span class="mname">{k}</span>'
+        f'<div class="mtrack"><div class="mfill" style="width:{best[k] * 100:.1f}%"></div></div>'
+        f'<span class="mval">{best[k] * 100:.1f}%</span></div>'
+        for k in ["Accuracy", "Precision", "Recall", "F1-score"])
+    st.markdown(f'<div class="mcard">{rows}</div>', unsafe_allow_html=True)
+
+    st.markdown('<div class="sub-big">Confusion matrix</div>', unsafe_allow_html=True)
+    tn, fp, fn, tp = (int(v) for v in cm.ravel())
+    items = [
+        ("#2E7D32", "True Negative", tn, "healthy people correctly called healthy"),
+        ("#E8742C", "False Positive", fp, "healthy people wrongly flagged as sick (false alarm)"),
+        ("#C0132E", "False Negative", fn, "sick patients the model missed, the most dangerous error"),
+        ("#2E7D32", "True Positive", tp, "sick patients correctly detected"),
+    ]
+    info = "".join(
+        f'<div class="cmi"><span class="dot" style="background:{c}"></span>'
+        f"<div><b>{n}: {v}</b> &ndash; {t}</div></div>" for c, n, v, t in items)
+    labels = ["Healthy", "Heart Disease"]
+    fig = px.imshow(cm, x=labels, y=labels, text_auto=True,
+                    color_continuous_scale=[[0, "#F4E1E3"], [1, CRIMSON]],
+                    labels=dict(x="Predicted", y="Actual"),
+                    title="Logistic Regression: predicted vs actual")
+    fig.update_traces(textfont_size=34)
+    fig.update_coloraxes(showscale=False)
+    fig.update_layout(height=430)
+    with st.container(key="models"):
+        a, b = st.columns([1.1, 1])
+        with a:
+            plot(fig, eda=True, width="stretch", theme=None)
+        with b:
+            st.markdown(
+                '<div class="cmcard"><h4>What does it explain?</h4>'
+                '<p class="intro">It compares what the model predicted with the real diagnosis, '
+                "so you see not only how often it is right, but which kind of mistakes it makes.</p>"
+                f"{info}</div>", unsafe_allow_html=True)
 
 
 # ------------------------------------------------------- page: risk checker
@@ -374,7 +538,7 @@ def page_checker(df):
     st.markdown('<div class="sec-title">Heart Risk Checker</div>', unsafe_allow_html=True)
     st.write("Enter the patient's information below. The Logistic Regression model "
              "estimates the probability of heart disease.")
-    _, _, _, lg, pre, cols = train_models(df)
+    _, _, _, lg, pre, cols, _ = train_models(df)
 
     cp_labels = {"ASY": "ASY – Asymptomatic", "ATA": "ATA – Atypical angina",
                  "NAP": "NAP – Non-anginal pain", "TA": "TA – Typical angina"}
@@ -441,11 +605,12 @@ def page_checker(df):
 
 
 # --------------------------------------------------------------------- main
+# page name -> (function, icon shown on the side rail)
 PAGES = {
-    "📊  EDA Dashboard": page_eda,
-    "🩺  Heart Disease Comparison": page_comparison,
-    "🤖  Model Results": page_models,
-    "❤️‍🩹  Heart Risk Checker": page_checker,
+    "EDA Dashboard": (page_eda, ":material/monitoring:"),
+    "Heart Disease Comparison": (page_comparison, ":material/compare_arrows:"),
+    "Model Results": (page_models, ":material/psychology:"),
+    "Heart Risk Checker": (page_checker, ":material/monitor_heart:"),
 }
 if "page" not in st.session_state:
     st.session_state.page = list(PAGES)[0]
@@ -454,7 +619,7 @@ st.markdown(
     f"""
 <div class="hero">{HEART_SVG}
   <div>
-    <h1>Medical Classification Project</h1>
+    <h1>CardioScope</h1>
     <p>Heart Disease Prediction &amp; Analysis</p>
     <span class="tag">ENG: Omar Elkhawaga</span>
   </div>
@@ -462,14 +627,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-with st.sidebar:
-    st.markdown(f'<div class="side-brand">{SIDE_HEART}<div class="side-title">Heart Disease</div><div class="side-sub">Clinical Analytics</div></div>',
-                unsafe_allow_html=True)
-    for i, name in enumerate(PAGES):
+with st.container(key="rail"):
+    for i, (name, (_fn, icon)) in enumerate(PAGES.items()):
         active = st.session_state.page == name
-        if st.button(name, key=f"nav{i}", type="primary" if active else "secondary"):
+        if st.button(icon, key=f"nav{i}", help=name, type="primary" if active else "secondary"):
             st.session_state.page = name
             st.rerun()
 
 data = get_df()
-PAGES[st.session_state.page](data)
+PAGES[st.session_state.page][0](data)
