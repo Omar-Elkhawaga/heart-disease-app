@@ -1,4 +1,6 @@
 import os
+import pickle
+import threading
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -18,6 +20,10 @@ from sklearn.ensemble import (
     AdaBoostClassifier,
 )
 from xgboost import XGBClassifier
+try:
+    from streamlit.runtime.scriptrunner import add_script_run_ctx
+except Exception:  # pragma: no cover
+    add_script_run_ctx = None
 from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
 
 st.set_page_config(
@@ -95,6 +101,8 @@ section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {dis
 [data-testid="stTooltipContent"], [data-testid="stTooltipContent"] * {
     background:#fff !important; color:#1E1E1E !important;}
 [data-testid="stAppDeployButton"], .stAppDeployButton {display:none !important;}
+
+[data-stale="true"] {opacity:1 !important; transition:none !important;}
 
 /* ---------- readable text on every page (works in dark or light browser theme) ---------- */
 [data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li,
@@ -264,8 +272,7 @@ def get_df():
     return load_data(up)
 
 
-@st.cache_resource(show_spinner="Training models...")
-def train_models(df):
+def _split(df):
     x = df.drop(columns="HeartDisease")
     y = df["HeartDisease"]
     x_train, x_test, y_train, y_test = train_test_split(
@@ -281,23 +288,51 @@ def train_models(df):
     )
     xtr = preprocessor.fit_transform(x_train)
     xte = preprocessor.transform(x_test)
+    return x, y_train, y_test, preprocessor, xtr, xte
 
+
+@st.cache_resource(show_spinner=False)
+def train_lr(df):
+    """Fast: only the Logistic Regression used by the Risk Checker (about a second)."""
+    x, y_train, _, preprocessor, xtr, _ = _split(df)
+    lg = LogisticRegression().fit(xtr, y_train)
+    return lg, preprocessor, list(x.columns)
+
+
+CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_cache.pkl")
+
+
+@st.cache_resource(show_spinner=False)
+def train_all(df):
+    """Slow: all 8 models. Result is also saved to disk, so next launches are instant."""
+    key = str(int(pd.util.hash_pandas_object(df, index=True).sum())) + "-v2"
+    try:
+        with open(CACHE_FILE, "rb") as f:
+            saved = pickle.load(f)
+        if saved.get("key") == key:
+            return saved["out"]
+    except Exception:
+        pass
+
+    _, y_train, y_test, _, xtr, xte = _split(df)
     models = {
         "Logistic Regression": LogisticRegression(),
         "KNN": KNeighborsClassifier(n_neighbors=5),
         "SVM": SVC(),
         "Decision Tree": DecisionTreeClassifier(random_state=42),
-        "Random Forest": RandomForestClassifier(random_state=42),
+        "Random Forest": RandomForestClassifier(random_state=42, n_jobs=-1),
         "Gradient Boosting": GradientBoostingClassifier(random_state=42),
         "AdaBoost": AdaBoostClassifier(random_state=42),
         "XGB": XGBClassifier(),
     }
-    rows, reports = [], {}
+    rows, reports, cm = [], {}, None
     for name, m in models.items():
         m.fit(xtr, y_train)
         pred = m.predict(xte)
         rep = classification_report(y_test, pred, output_dict=True)
         reports[name] = classification_report(y_test, pred)
+        if name == "Logistic Regression":
+            cm = confusion_matrix(y_test, pred)
         rows.append(
             {
                 "Model": name,
@@ -307,12 +342,79 @@ def train_models(df):
                 "F1-score": rep["weighted avg"]["f1-score"],
             }
         )
-    lg = LogisticRegression()
-    lg.fit(xtr, y_train)
-    lg_pred = lg.predict(xte)
-    best_report = classification_report(y_test, lg_pred)
-    cm = confusion_matrix(y_test, lg_pred)
-    return pd.DataFrame(rows), reports, best_report, lg, preprocessor, list(x.columns), cm
+    out = (pd.DataFrame(rows), reports, cm)
+    try:
+        with open(CACHE_FILE, "wb") as f:
+            pickle.dump({"key": key, "out": out}, f)
+    except Exception:
+        pass  # read-only folder (e.g. some hosts): just skip the disk cache
+    return out
+
+
+@st.cache_resource(show_spinner=False)
+def warm_up(df):
+    """Start training the 8 models in the background once, so Model Results opens fast."""
+
+    def run():
+        try:
+            train_all(df)
+        except Exception:
+            pass
+
+    t = threading.Thread(target=run, daemon=True)
+    if add_script_run_ctx is not None:
+        add_script_run_ctx(t)
+    t.start()
+    return True
+
+
+@st.cache_data(show_spinner=False)
+def eda_figs(df):
+    # ---- row 2: Q5, Q6, Q7
+    age_groups = pd.cut(df["Age"], bins=[0, 35, 45, 55, 65, 100],
+                        labels=["Up to 35", "36-45", "46-55", "56-65", "Over 65"])
+    arp = (df.groupby(age_groups, observed=True)["HeartDisease"].mean() * 100).reset_index()
+    arp.columns = ["Age Range", "Heart Disease %"]
+
+    gr = (df.groupby("Sex")["HeartDisease"].mean() * 100).reset_index()
+    gr["Sex"] = gr["Sex"].map({"M": "Male", "F": "Female"})
+    gr.columns = ["Gender", "Heart Disease %"]
+
+    fbs = (df.groupby("FastingBS")["HeartDisease"].mean() * 100).reset_index()
+    fbs["FastingBS"] = fbs["FastingBS"].map({0: "Normal", 1: "High"})
+    fbs.columns = ["Fasting Blood Sugar", "Heart Disease %"]
+
+    cpr = (df.groupby("ChestPainType")["HeartDisease"].mean() * 100
+           ).sort_values(ascending=False).reset_index()
+    cpr.columns = ["Chest Pain Type", "Heart Disease %"]
+
+    figs = [
+        (px.line(arp, x="Age Range", y="Heart Disease %", markers=True,
+                 text="Heart Disease %", line_shape="spline",
+                 title="Heart disease rate (%) by age range")
+         .update_traces(line_color=CRIMSON, marker=dict(size=12, color=CRIMSON),
+                        fill="tozeroy", fillcolor="rgba(212,131,143,.75)",
+                        texttemplate="%{text:.1f}%", textposition="top center",
+                        cliponaxis=False)
+         .update_yaxes(rangemode="tozero")),
+        px.bar(gr, x="Heart Disease %", y="Gender", orientation="h",
+               color_discrete_sequence=[CRIMSON], text_auto=".1f",
+               title="Heart disease rate (%) by gender"),
+        px.bar(fbs, x="Fasting Blood Sugar", y="Heart Disease %",
+               color_discrete_sequence=[CRIMSON], text_auto=".1f",
+               title="Heart disease rate (%) by fasting blood sugar"),
+        px.density_heatmap(df, x="Age", y="MaxHR", nbinsx=15, nbinsy=15,
+                           color_continuous_scale=[[0, "#F4E1E3"], [0.5, ORANGE], [1, CRIMSON_DARK]],
+                           title="Age vs max heart rate"),
+        px.scatter(df, x="Age", y="Cholesterol", marginal_x="histogram",
+                   marginal_y="box", color_discrete_sequence=[ORANGE], opacity=0.8,
+                   title="Age vs cholesterol"),
+        px.bar(cpr, x="Chest Pain Type", y="Heart Disease %",
+               color="Heart Disease %",
+               color_continuous_scale=[[0, "#F2A65A"], [1, "#B5122E"]],
+               text_auto=".1f", title="Heart disease rate (%) by chest pain type"),
+    ]
+    return figs
 
 
 # ---------------------------------------------------------------- page: EDA
@@ -362,50 +464,7 @@ def page_eda(df):
             fig.update_layout(height=300)
             plot(fig, **PC)
 
-        # ---- row 2: Q5, Q6, Q7
-        age_groups = pd.cut(df["Age"], bins=[0, 35, 45, 55, 65, 100],
-                            labels=["Up to 35", "36-45", "46-55", "56-65", "Over 65"])
-        arp = (df.groupby(age_groups, observed=True)["HeartDisease"].mean() * 100).reset_index()
-        arp.columns = ["Age Range", "Heart Disease %"]
-
-        gr = (df.groupby("Sex")["HeartDisease"].mean() * 100).reset_index()
-        gr["Sex"] = gr["Sex"].map({"M": "Male", "F": "Female"})
-        gr.columns = ["Gender", "Heart Disease %"]
-
-        fbs = (df.groupby("FastingBS")["HeartDisease"].mean() * 100).reset_index()
-        fbs["FastingBS"] = fbs["FastingBS"].map({0: "Normal", 1: "High"})
-        fbs.columns = ["Fasting Blood Sugar", "Heart Disease %"]
-
-        cpr = (df.groupby("ChestPainType")["HeartDisease"].mean() * 100
-               ).sort_values(ascending=False).reset_index()
-        cpr.columns = ["Chest Pain Type", "Heart Disease %"]
-
-        figs = [
-            (px.line(arp, x="Age Range", y="Heart Disease %", markers=True,
-                     text="Heart Disease %", line_shape="spline",
-                     title="Heart disease rate (%) by age range")
-             .update_traces(line_color=CRIMSON, marker=dict(size=12, color=CRIMSON),
-                            fill="tozeroy", fillcolor="rgba(212,131,143,.75)",
-                            texttemplate="%{text:.1f}%", textposition="top center",
-                            cliponaxis=False)
-             .update_yaxes(rangemode="tozero")),
-            px.bar(gr, x="Heart Disease %", y="Gender", orientation="h",
-                   color_discrete_sequence=[CRIMSON], text_auto=".1f",
-                   title="Heart disease rate (%) by gender"),
-            px.bar(fbs, x="Fasting Blood Sugar", y="Heart Disease %",
-                   color_discrete_sequence=[CRIMSON], text_auto=".1f",
-                   title="Heart disease rate (%) by fasting blood sugar"),
-            px.density_heatmap(df, x="Age", y="MaxHR", nbinsx=15, nbinsy=15,
-                               color_continuous_scale=[[0, "#F4E1E3"], [0.5, ORANGE], [1, CRIMSON_DARK]],
-                               title="Age vs max heart rate"),
-            px.scatter(df, x="Age", y="Cholesterol", marginal_x="histogram",
-                       marginal_y="box", color_discrete_sequence=[ORANGE], opacity=0.8,
-                       title="Age vs cholesterol"),
-            px.bar(cpr, x="Chest Pain Type", y="Heart Disease %",
-                   color="Heart Disease %",
-                   color_continuous_scale=[[0, "#F2A65A"], [1, "#B5122E"]],
-                   text_auto=".1f", title="Heart disease rate (%) by chest pain type"),
-        ]
+        figs = eda_figs(df)
         for i in range(0, len(figs), 2):
             c1, c2 = st.columns(2)
             for col, fig in zip((c1, c2), figs[i:i + 2]):
@@ -414,14 +473,11 @@ def page_eda(df):
                     plot(fig, **PC)
 
 
-# ------------------------------------------------------- page: comparison
-def page_comparison(df):
-    st.markdown('<div class="sec-title">Heart Disease Comparison</div>', unsafe_allow_html=True)
-    PC = dict(width="stretch", theme=None, light=True)
+@st.cache_data(show_spinner=False)
+def comparison_figs(df):
     status = {0: "Healthy", 1: "Heart Disease"}
     colors = {"Healthy": "green", "Heart Disease": "red"}
     d = df.assign(Status=df["HeartDisease"].map(status))
-    H = 620
 
     aa = d.groupby("Status")["Age"].mean().reset_index()
     cp = d.groupby(["Status", "ChestPainType"]).size().reset_index(name="count")
@@ -462,6 +518,15 @@ def page_comparison(df):
                color_discrete_map={"Raises risk": "red", "Lowers risk": "green"},
                title="Correlation of each feature with heart disease"),
     ]
+    return figs
+
+
+# ------------------------------------------------------- page: comparison
+def page_comparison(df):
+    st.markdown('<div class="sec-title">Heart Disease Comparison</div>', unsafe_allow_html=True)
+    PC = dict(width="stretch", theme=None, light=True)
+    H = 620
+    figs = comparison_figs(df)
     for i in range(0, len(figs), 2):
         c1, c2 = st.columns(2)
         for col, fig in zip((c1, c2), figs[i:i + 2]):
@@ -473,7 +538,8 @@ def page_comparison(df):
 # ------------------------------------------------------------- page: models
 def page_models(df):
     st.markdown('<div class="sec-title">Model Results</div>', unsafe_allow_html=True)
-    res, reports, _best_report, _lg, _pre, _cols, cm = train_models(df)
+    with st.spinner("Training the models (first launch only)..."):
+        res, reports, cm = train_all(df)
 
     st.markdown('<div class="sub-big">Models comparison (test set)</div>', unsafe_allow_html=True)
     st.caption("Precision / Recall / F1 are the weighted averages from each model's classification report.")
@@ -538,7 +604,7 @@ def page_checker(df):
     st.markdown('<div class="sec-title">Heart Risk Checker</div>', unsafe_allow_html=True)
     st.write("Enter the patient's information below. The Logistic Regression model "
              "estimates the probability of heart disease.")
-    _, _, _, lg, pre, cols, _ = train_models(df)
+    lg, pre, cols = train_lr(df)
 
     cp_labels = {"ASY": "ASY – Asymptomatic", "ATA": "ATA – Atypical angina",
                  "NAP": "NAP – Non-anginal pain", "TA": "TA – Typical angina"}
@@ -612,6 +678,10 @@ PAGES = {
     "Model Results": (page_models, ":material/psychology:"),
     "Heart Risk Checker": (page_checker, ":material/monitor_heart:"),
 }
+def go_to(name):
+    st.session_state.page = name
+
+
 if "page" not in st.session_state:
     st.session_state.page = list(PAGES)[0]
 
@@ -630,9 +700,9 @@ st.markdown(
 with st.container(key="rail"):
     for i, (name, (_fn, icon)) in enumerate(PAGES.items()):
         active = st.session_state.page == name
-        if st.button(icon, key=f"nav{i}", help=name, type="primary" if active else "secondary"):
-            st.session_state.page = name
-            st.rerun()
+        st.button(icon, key=f"nav{i}", help=name, type="primary" if active else "secondary",
+                  on_click=go_to, args=(name,))
 
 data = get_df()
+warm_up(data)
 PAGES[st.session_state.page][0](data)
