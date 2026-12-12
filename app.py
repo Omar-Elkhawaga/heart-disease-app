@@ -1,6 +1,4 @@
 import os
-import pickle
-import threading
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -20,10 +18,6 @@ from sklearn.ensemble import (
     AdaBoostClassifier,
 )
 from xgboost import XGBClassifier
-try:
-    from streamlit.runtime.scriptrunner import add_script_run_ctx
-except Exception:  # pragma: no cover
-    add_script_run_ctx = None
 from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
 
 st.set_page_config(
@@ -299,73 +293,112 @@ def train_lr(df):
     return lg, preprocessor, list(x.columns)
 
 
-CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_cache.pkl")
+# ---- Results copied exactly from the notebook output (classification_report on the test set).
+# Precision / Recall / F1 = the row of class 1 (heart disease); Accuracy = overall.
+NB_RESULTS = pd.DataFrame(
+    [
+        ("Logistic Regression", 0.9, 0.9, 0.92, 0.91),
+        ("KNN", 0.85, 0.87, 0.86, 0.87),
+        ("SVM", 0.87, 0.88, 0.88, 0.88),
+        ("Decision Tree", 0.76, 0.77, 0.8, 0.78),
+        ("Random Forest", 0.86, 0.89, 0.86, 0.88),
+        ("Gradient Boosting", 0.88, 0.89, 0.88, 0.89),
+        ("AdaBoost", 0.89, 0.91, 0.89, 0.9),
+        ("XGB", 0.85, 0.88, 0.85, 0.87),
+    ],
+    columns=["Model", "Accuracy", "Precision", "Recall", "F1-score"],
+)
+
+NB_REPORTS = {
+    "Logistic Regression": """
+              precision    recall  f1-score   support
+
+           0       0.90      0.87      0.88        82
+           1       0.90      0.92      0.91       102
+
+    accuracy                           0.90       184
+   macro avg       0.90      0.89      0.90       184
+weighted avg       0.90      0.90      0.90       184
+""",
+    "KNN": """
+              precision    recall  f1-score   support
+
+           0       0.83      0.84      0.84        82
+           1       0.87      0.86      0.87       102
+
+    accuracy                           0.85       184
+   macro avg       0.85      0.85      0.85       184
+weighted avg       0.85      0.85      0.85       184
+""",
+    "SVM": """
+              precision    recall  f1-score   support
+
+           0       0.85      0.85      0.85        82
+           1       0.88      0.88      0.88       102
+
+    accuracy                           0.87       184
+   macro avg       0.87      0.87      0.87       184
+weighted avg       0.87      0.87      0.87       184
+""",
+    "Decision Tree": """
+              precision    recall  f1-score   support
+
+           0       0.74      0.70      0.72        82
+           1       0.77      0.80      0.78       102
+
+    accuracy                           0.76       184
+   macro avg       0.75      0.75      0.75       184
+weighted avg       0.75      0.76      0.75       184
+""",
+    "Random Forest": """
+              precision    recall  f1-score   support
+
+           0       0.84      0.87      0.85        82
+           1       0.89      0.86      0.88       102
+
+    accuracy                           0.86       184
+   macro avg       0.86      0.86      0.86       184
+weighted avg       0.87      0.86      0.86       184
+""",
+    "Gradient Boosting": """
+              precision    recall  f1-score   support
+
+           0       0.86      0.87      0.86        82
+           1       0.89      0.88      0.89       102
+
+    accuracy                           0.88       184
+   macro avg       0.87      0.87      0.87       184
+weighted avg       0.88      0.88      0.88       184
+""",
+    "AdaBoost": """
+              precision    recall  f1-score   support
+
+           0       0.87      0.89      0.88        82
+           1       0.91      0.89      0.90       102
+
+    accuracy                           0.89       184
+   macro avg       0.89      0.89      0.89       184
+weighted avg       0.89      0.89      0.89       184
+""",
+    "XGB": """
+              precision    recall  f1-score   support
+
+           0       0.82      0.85      0.84        82
+           1       0.88      0.85      0.87       102
+
+    accuracy                           0.85       184
+   macro avg       0.85      0.85      0.85       184
+weighted avg       0.85      0.85      0.85       184
+""",
+}
 
 
 @st.cache_resource(show_spinner=False)
-def train_all(df):
-    """Slow: all 8 models. Result is also saved to disk, so next launches are instant."""
-    key = str(int(pd.util.hash_pandas_object(df, index=True).sum())) + "-v2"
-    try:
-        with open(CACHE_FILE, "rb") as f:
-            saved = pickle.load(f)
-        if saved.get("key") == key:
-            return saved["out"]
-    except Exception:
-        pass
-
+def lr_confusion(df):
+    """Confusion matrix of the best model (Logistic Regression) on the same 20% test split."""
     _, y_train, y_test, _, xtr, xte = _split(df)
-    models = {
-        "Logistic Regression": LogisticRegression(),
-        "KNN": KNeighborsClassifier(n_neighbors=5),
-        "SVM": SVC(),
-        "Decision Tree": DecisionTreeClassifier(random_state=42),
-        "Random Forest": RandomForestClassifier(random_state=42, n_jobs=-1),
-        "Gradient Boosting": GradientBoostingClassifier(random_state=42),
-        "AdaBoost": AdaBoostClassifier(random_state=42),
-        "XGB": XGBClassifier(),
-    }
-    rows, reports, cm = [], {}, None
-    for name, m in models.items():
-        m.fit(xtr, y_train)
-        pred = m.predict(xte)
-        rep = classification_report(y_test, pred, output_dict=True)
-        reports[name] = classification_report(y_test, pred)
-        if name == "Logistic Regression":
-            cm = confusion_matrix(y_test, pred)
-        rows.append(
-            {
-                "Model": name,
-                "Accuracy": accuracy_score(y_test, pred),
-                "Precision": rep["weighted avg"]["precision"],
-                "Recall": rep["weighted avg"]["recall"],
-                "F1-score": rep["weighted avg"]["f1-score"],
-            }
-        )
-    out = (pd.DataFrame(rows), reports, cm)
-    try:
-        with open(CACHE_FILE, "wb") as f:
-            pickle.dump({"key": key, "out": out}, f)
-    except Exception:
-        pass  # read-only folder (e.g. some hosts): just skip the disk cache
-    return out
-
-
-@st.cache_resource(show_spinner=False)
-def warm_up(df):
-    """Start training the 8 models in the background once, so Model Results opens fast."""
-
-    def run():
-        try:
-            train_all(df)
-        except Exception:
-            pass
-
-    t = threading.Thread(target=run, daemon=True)
-    if add_script_run_ctx is not None:
-        add_script_run_ctx(t)
-    t.start()
-    return True
+    lg = LogisticRegression().fit(xtr, y_train)
+    return confusion_matrix(y_test, lg.predict(xte))
 
 
 @st.cache_data(show_spinner=False)
@@ -538,17 +571,16 @@ def page_comparison(df):
 # ------------------------------------------------------------- page: models
 def page_models(df):
     st.markdown('<div class="sec-title">Model Results</div>', unsafe_allow_html=True)
-    with st.spinner("Training the models (first launch only)..."):
-        res, reports, cm = train_all(df)
+    res, reports, cm = NB_RESULTS, NB_REPORTS, lr_confusion(df)
 
     st.markdown('<div class="sub-big">Models comparison (test set)</div>', unsafe_allow_html=True)
-    st.caption("Precision / Recall / F1 are the weighted averages from each model's classification report.")
+    st.caption("Precision / Recall / F1 are for class 1 (heart disease), exactly as printed in the notebook. Accuracy is overall.")
 
     html = ['<table class="big"><tr>' + "".join(f"<th>{c}</th>" for c in res.columns) + "</tr>"]
     for _, r in res.iterrows():
         cls = ' class="best"' if r["Model"] == "Logistic Regression" else ""
         cells = f"<td>{r['Model']}</td>" + "".join(
-            f"<td>{r[c]:.3f}</td>" for c in res.columns[1:])
+            f"<td>{r[c]:.2f}</td>" for c in res.columns[1:])
         html.append(f"<tr{cls}>{cells}</tr>")
     html.append("</table>")
     st.markdown("".join(html), unsafe_allow_html=True)
@@ -564,7 +596,7 @@ def page_models(df):
     rows = "".join(
         f'<div class="mrow"><span class="mname">{k}</span>'
         f'<div class="mtrack"><div class="mfill" style="width:{best[k] * 100:.1f}%"></div></div>'
-        f'<span class="mval">{best[k] * 100:.1f}%</span></div>'
+        f'<span class="mval">{best[k]:.2f}</span></div>'
         for k in ["Accuracy", "Precision", "Recall", "F1-score"])
     st.markdown(f'<div class="mcard">{rows}</div>', unsafe_allow_html=True)
 
@@ -704,5 +736,4 @@ with st.container(key="rail"):
                   on_click=go_to, args=(name,))
 
 data = get_df()
-warm_up(data)
 PAGES[st.session_state.page][0](data)
